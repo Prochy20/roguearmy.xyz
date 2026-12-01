@@ -1,24 +1,30 @@
 /**
- * Sync Division 2 asset images from hi-dep.github.io into public/division2/.
+ * Sync Division 2 asset icons from hidep-division2.pages.dev into public/division2/.
  *
- * Usage:  pnpm sync:division2-assets
+ * Usage:  pnpm sync:division2-assets [--dry-run] [--refresh]
+ *
+ *   --dry-run   Report what would change without writing anything.
+ *   --refresh   Re-render every icon upstream still has, even unchanged ones.
+ *
+ * Upstream (formerly hi-dep.github.io, PNG files + asset_map.json) now ships
+ * its icons as vector paths inside gzipped binary "HDPB" files listed in
+ * data/hdpb/manifest.hdp.gz. This script decodes those and renders PNGs.
  *
  * Behavior:
- *  - Fetches the upstream asset_map.json and downloads every referenced image.
  *  - Local paths are STABLE: every key keeps the path it had in the previous
- *    public/division2/data/asset_map.json (the URLs production already serves),
- *    no matter how upstream reorganizes its files. Keys that are new to us get
- *    img/<category>/<key>.png. Keys upstream dropped stay in our map and keep
- *    their local file so existing URLs never break.
- *  - Saves the raw upstream map at public/division2/data/source_asset_map.json.
- *  - Writes a rewritten map at public/division2/data/asset_map.json with our
- *    built_at and source_built_at metadata plus a `missing` report.
- *  - For upstream 200: overwrites local if bytes differ; skips otherwise.
- *  - For upstream 404: leaves any existing local file alone, else copies
- *    public/logo.png to public/division2/img/_placeholder.png and to the
- *    expected category path so the URL always resolves.
- *  - Parallel-8 downloads with 100ms jitter, 3x exponential backoff, PNG
- *    signature + non-zero-byte validation.
+ *    public/division2/data/asset_map.json (the URLs production already serves).
+ *    Keys upstream dropped stay in our map and keep their local file.
+ *  - Keys that are new to us reuse the file of an existing key that shares the
+ *    same upstream icon (e.g. perfectX -> X.png), else get
+ *    img/<category>/<key>.png.
+ *  - Existing artwork is left untouched. An icon is (re)rendered only when its
+ *    local file is absent or a placeholder, or when its upstream vector data
+ *    changed since the last sync (tracked via icon_hashes in
+ *    public/division2/data/source_asset_map.json), or with --refresh.
+ *  - Keys with no upstream icon and no local file get the placeholder
+ *    (public/logo.png resized) so the URL always resolves.
+ *  - Writes public/division2/data/asset_map.json in its usual shape plus
+ *    missing.json, and the upstream snapshot at source_asset_map.json.
  */
 
 import { mkdir, readFile, writeFile, copyFile } from 'node:fs/promises'
@@ -26,10 +32,13 @@ import { existsSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createHash } from 'node:crypto'
+import { gunzipSync } from 'node:zlib'
 import sharp from 'sharp'
 
-const UPSTREAM_BASE = 'https://hi-dep.github.io/division2'
-const UPSTREAM_MAP_URL = `${UPSTREAM_BASE}/data/asset_map.json`
+const UPSTREAM_BASE = 'https://hidep-division2.pages.dev'
+const HDPB_BASE = `${UPSTREAM_BASE}/data/hdpb`
+const DATASET_MANIFEST = 1
+const DATASET_ICONS = 70
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const ROOT = resolve(__dirname, '..')
@@ -41,32 +50,36 @@ const PLACEHOLDER_SRC = join(PUBLIC_DIR, 'logo.png')
 const PLACEHOLDER_DEST = join(IMG_DIR, '_placeholder.png')
 
 const CATEGORIES = ['brands', 'gear_slots', 'weapon_types', 'talents', 'weapon_talents']
-const CONCURRENCY = 8
-const JITTER_MS = 100
 const RETRIES = 3
-const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
-const ICON_SIZE = 256
+const PLACEHOLDER_SIZE = 256
+const RENDER_SIZE = 512
+const TRANSPARENT = { r: 0, g: 0, b: 0, alpha: 0 }
+
+const PATH_COLUMNS = [
+  'icon_id', 'ordinal', 'd', 'fill', 'fill-opacity', 'fill-rule',
+  'stroke', 'stroke-width', 'stroke-opacity', 'stroke-linecap',
+  'stroke-linejoin', 'stroke-miterlimit', 'opacity', 'clip-rule',
+  'clip-path', 'vector-effect', 'transform',
+]
+const PATH_ATTRS = PATH_COLUMNS.filter((c) => c !== 'icon_id' && c !== 'ordinal')
+
+const DRY_RUN = process.argv.includes('--dry-run')
+const REFRESH = process.argv.includes('--refresh')
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
-const jitter = () => sleep(Math.random() * JITTER_MS)
-
-function isValidPng(buf) {
-  return buf.length > 0 && buf.length >= 8 && buf.subarray(0, 8).equals(PNG_SIGNATURE)
-}
-
-async function bytesEqual(filePath, buf) {
-  try {
-    const existing = await readFile(filePath)
-    return existing.length === buf.length && existing.equals(buf)
-  } catch {
-    return false
-  }
-}
+const sha = (algo, buf) => createHash(algo).update(buf).digest('hex')
 
 async function fileHash(filePath) {
   try {
-    const buf = await readFile(filePath)
-    return createHash('sha1').update(buf).digest('hex')
+    return sha('sha1', await readFile(filePath))
+  } catch {
+    return null
+  }
+}
+
+async function readJson(filePath) {
+  try {
+    return JSON.parse(await readFile(filePath, 'utf8'))
   } catch {
     return null
   }
@@ -75,97 +88,226 @@ async function fileHash(filePath) {
 async function fetchBuffer(url, attempt = 1) {
   try {
     const res = await fetch(url)
-    if (res.status === 404) return { status: 404 }
     if (!res.ok) throw new Error(`HTTP ${res.status}`)
-    const buf = Buffer.from(await res.arrayBuffer())
-    return { status: 200, buf }
+    return Buffer.from(await res.arrayBuffer())
   } catch (err) {
-    if (attempt >= RETRIES) return { status: 'error', error: err }
+    if (attempt >= RETRIES) throw new Error(`Failed to fetch ${url}: ${err.message}`)
     await sleep(500 * 2 ** (attempt - 1))
     return fetchBuffer(url, attempt + 1)
   }
 }
 
-async function fetchJson(url) {
-  const res = await fetch(url)
-  if (!res.ok) throw new Error(`Failed to fetch ${url}: HTTP ${res.status}`)
-  return res.json()
+// ---------------------------------------------------------------------------
+// HDPB v1 decoding (port of upstream's hdpb.js)
+// ---------------------------------------------------------------------------
+
+function readVar(bytes, state) {
+  let value = 0
+  let shift = 0
+  while (state.pos < bytes.length) {
+    const byte = bytes[state.pos++]
+    value += (byte & 0x7f) * 2 ** shift
+    if (!(byte & 0x80)) return value
+    shift += 7
+    if (shift > 56) throw new Error('HDPB varuint is too large')
+  }
+  throw new Error('Unexpected end of HDPB varuint')
 }
 
-async function ensureDir(dir) {
-  await mkdir(dir, { recursive: true })
+function decodeContainer(bytes, expectedDatasetId) {
+  if (bytes.length < 32 || bytes.subarray(0, 4).toString('latin1') !== 'HDPB') {
+    throw new Error('Invalid HDPB header')
+  }
+  if (bytes[4] !== 1 || bytes[5] !== expectedDatasetId || bytes.readUInt16LE(8) !== 1) {
+    throw new Error(`Unsupported HDPB dataset (wanted ${expectedDatasetId}, got ${bytes[5]} v${bytes[4]})`)
+  }
+  const sectionCount = bytes.readUInt16LE(10)
+  const directoryOffset = bytes.readUInt32LE(20)
+  const sections = new Map()
+  for (let i = 0; i < sectionCount; i++) {
+    const offset = directoryOffset + i * 16
+    sections.set(bytes.readUInt16LE(offset), {
+      offset: bytes.readUInt32LE(offset + 4),
+      length: bytes.readUInt32LE(offset + 8),
+    })
+  }
+  const pool = sections.get(1)
+  if (!pool) throw new Error('HDPB string pool is missing')
+  const state = { pos: pool.offset }
+  const strings = []
+  const stringCount = readVar(bytes, state)
+  for (let i = 0; i < stringCount; i++) {
+    const length = readVar(bytes, state)
+    strings.push(bytes.toString('utf8', state.pos, state.pos + length))
+    state.pos += length
+  }
+  return { bytes, sections, strings }
 }
 
-async function processEntry({ category, key, upstreamRelPath, localRelPath }, ctx) {
-  await jitter()
+function decodeTable({ bytes, sections, strings }, sectionId, columns) {
+  const section = sections.get(sectionId)
+  if (!section) throw new Error(`HDPB section ${sectionId} is missing`)
+  const end = section.offset + section.length
+  const state = { pos: section.offset }
+  const rowCount = readVar(bytes, state)
+  const columnCount = readVar(bytes, state)
+  if (columnCount !== columns.length) {
+    throw new Error(`Unexpected HDPB column count in section ${sectionId}: ${columnCount} (expected ${columns.length})`)
+  }
+  const valuesByColumn = []
+  for (let c = 0; c < columnCount; c++) {
+    const encoding = bytes[state.pos++]
+    const nullLength = readVar(bytes, state)
+    const nulls = bytes.subarray(state.pos, state.pos + nullLength)
+    state.pos += nullLength
+    const dataLength = readVar(bytes, state)
+    const dataEnd = state.pos + dataLength
+    const values = []
+    for (let row = 0; row < rowCount; row++) {
+      if (!(nulls[row >> 3] & (1 << (row & 7)))) {
+        values.push(null)
+        continue
+      }
+      const raw = readVar(bytes, state)
+      if (encoding === 4) values.push(raw ? strings[raw - 1] : null)
+      else if (encoding === 3) values.push((raw % 2 === 0 ? raw / 2 : -(raw + 1) / 2) / 1000)
+      else if (encoding === 1) values.push(raw)
+      else throw new Error(`Unsupported HDPB encoding: ${encoding}`)
+    }
+    if (state.pos !== dataEnd) throw new Error('HDPB column length mismatch')
+    valuesByColumn.push(values)
+  }
+  if (state.pos !== end) throw new Error('HDPB table length mismatch')
+  return Array.from({ length: rowCount }, (_, row) =>
+    Object.fromEntries(columns.map((name, i) => [name, valuesByColumn[i][row]])),
+  )
+}
+
+/** Fetch + decode every icon file in the upstream manifest. */
+async function fetchUpstreamIcons() {
+  const manifest = decodeTable(
+    decodeContainer(gunzipSync(await fetchBuffer(`${HDPB_BASE}/manifest.hdp.gz`)), DATASET_MANIFEST),
+    2,
+    ['dataset_id', 'scope', 'file', 'sha256', 'record_count'],
+  )
+  const files = manifest.filter((e) => e.dataset_id === DATASET_ICONS)
+  if (!files.length) throw new Error('Upstream manifest lists no icon files')
+
+  const icons = new Map() // icon_id -> { viewBox, preserveAspectRatio, paths[] }
+  const mappings = [] // { kind, key, icon_id }
+  await Promise.all(
+    files.map(async (entry) => {
+      if (!/^[\w./-]+$/.test(entry.file) || entry.file.includes('..')) {
+        throw new Error(`Suspicious manifest path: ${entry.file}`)
+      }
+      const gz = await fetchBuffer(`${HDPB_BASE}/${entry.file}`)
+      if (entry.sha256 && sha('sha256', gz) !== entry.sha256) {
+        throw new Error(`Checksum mismatch for ${entry.file}`)
+      }
+      const container = decodeContainer(gunzipSync(gz), DATASET_ICONS)
+      for (const row of decodeTable(container, 2, ['icon_id', 'view_box', 'preserve_aspect_ratio'])) {
+        icons.set(row.icon_id, { viewBox: row.view_box, preserveAspectRatio: row.preserve_aspect_ratio, paths: [] })
+      }
+      for (const row of decodeTable(container, 3, PATH_COLUMNS)) {
+        icons.get(row.icon_id)?.paths.push(row)
+      }
+      mappings.push(...decodeTable(container, 4, ['kind', 'key', 'icon_id']))
+    }),
+  )
+  for (const icon of icons.values()) icon.paths.sort((a, b) => a.ordinal - b.ordinal)
+  return { files, icons, mappings }
+}
+
+// ---------------------------------------------------------------------------
+// Rendering
+// ---------------------------------------------------------------------------
+
+const escapeAttr = (value) =>
+  String(value).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+
+function iconSvg(icon) {
+  if (!/^[\d.\s-]+$/.test(icon.viewBox ?? '')) throw new Error(`Bad viewBox: ${icon.viewBox}`)
+  const body = icon.paths
+    .map((p) => {
+      const attrs = PATH_ATTRS.filter((a) => p[a] != null).map((a) => `${a}="${escapeAttr(p[a])}"`)
+      return `<path ${attrs.join(' ')}/>`
+    })
+    .join('')
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${icon.viewBox}" width="${RENDER_SIZE}" height="${RENDER_SIZE}">${body}</svg>`
+}
+
+/** Stable fingerprint of an icon's vector data, used to detect upstream art changes. */
+function iconHash(icon) {
+  return sha('sha1', JSON.stringify([icon.viewBox, icon.preserveAspectRatio, icon.paths.map((p) => PATH_ATTRS.map((a) => p[a]))]))
+}
+
+async function renderIcon(icon) {
+  return sharp(Buffer.from(iconSvg(icon)))
+    .resize(RENDER_SIZE, RENDER_SIZE, { fit: 'contain', background: TRANSPARENT })
+    .png()
+    .toBuffer()
+}
+
+// ---------------------------------------------------------------------------
+
+async function processEntry({ category, key, iconId, localRelPath }, ctx) {
   const localPath = join(DIVISION2_DIR, localRelPath)
-  await ensureDir(dirname(localPath))
+  const exists = existsSync(localPath)
+  const localHash = exists ? await fileHash(localPath) : null
+  const isPlaceholder = exists && (localHash === ctx.placeholderHash || ctx.staleHashes.has(localHash))
+  const usePlaceholder = async () => {
+    if (DRY_RUN) return
+    await mkdir(dirname(localPath), { recursive: true })
+    await copyFile(PLACEHOLDER_DEST, localPath)
+  }
 
-  // Upstream no longer lists this key: keep whatever we serve today.
-  if (!upstreamRelPath) {
-    if (!existsSync(localPath)) {
-      await copyFile(PLACEHOLDER_DEST, localPath)
+  // Upstream has no icon for this key: keep whatever we serve today.
+  if (!iconId) {
+    if (!exists) {
+      await usePlaceholder()
       return { category, key, outcome: 'missing-placeholder' }
     }
-    const localHash = await fileHash(localPath)
     if (localHash === ctx.placeholderHash) return { category, key, outcome: 'missing-kept-local' }
-    if (ctx.staleHashes.has(localHash)) {
-      await copyFile(PLACEHOLDER_DEST, localPath)
+    if (isPlaceholder) {
+      await usePlaceholder()
       return { category, key, outcome: 'missing-placeholder-refreshed' }
     }
     return { category, key, outcome: 'dropped-upstream' }
   }
 
-  const url = `${UPSTREAM_BASE}/${upstreamRelPath}`
-  const result = await fetchBuffer(url)
-
-  if (result.status === 200) {
-    if (!isValidPng(result.buf)) {
-      return { category, key, outcome: 'invalid', url }
-    }
-    if (await bytesEqual(localPath, result.buf)) {
-      return { category, key, outcome: 'unchanged' }
-    }
-    await writeFile(localPath, result.buf)
-    return { category, key, outcome: 'downloaded', size: result.buf.length }
+  const icon = ctx.icons.get(iconId)
+  const hash = iconHash(icon)
+  const previousHash = ctx.previousHashes[ctx.previousIconIds[category]?.[key]]
+  const artChanged = previousHash != null && previousHash !== hash
+  if (exists && !isPlaceholder && !artChanged && !REFRESH) {
+    return { category, key, outcome: 'unchanged' }
   }
 
-  if (result.status === 404) {
-    if (existsSync(localPath)) {
-      const localHash = await fileHash(localPath)
-      const isStalePlaceholder = ctx.staleHashes.has(localHash) && localHash !== ctx.placeholderHash
-      if (!isStalePlaceholder) {
-        return { category, key, outcome: 'missing-kept-local' }
-      }
-      await copyFile(PLACEHOLDER_DEST, localPath)
-      return { category, key, outcome: 'missing-placeholder-refreshed' }
+  try {
+    const png = await renderIcon(icon)
+    if (exists && sha('sha1', png) === localHash) return { category, key, outcome: 'unchanged' }
+    if (!DRY_RUN) {
+      await mkdir(dirname(localPath), { recursive: true })
+      await writeFile(localPath, png)
     }
-    await copyFile(PLACEHOLDER_DEST, localPath)
-    return { category, key, outcome: 'missing-placeholder' }
+    const outcome = !exists ? 'added' : isPlaceholder ? 'placeholder-replaced' : 'updated'
+    return { category, key, outcome, path: localRelPath }
+  } catch (err) {
+    return { category, key, outcome: 'error', error: String(err) }
   }
-
-  return { category, key, outcome: 'error', error: String(result.error) }
-}
-
-async function runPool(items, worker, ctx) {
-  const results = []
-  let cursor = 0
-  const lanes = Array.from({ length: CONCURRENCY }, async () => {
-    while (cursor < items.length) {
-      const idx = cursor++
-      results[idx] = await worker(items[idx], ctx)
-    }
-  })
-  await Promise.all(lanes)
-  return results
 }
 
 async function main() {
-  console.log(`[sync] fetching upstream map: ${UPSTREAM_MAP_URL}`)
-  const upstream = await fetchJson(UPSTREAM_MAP_URL)
+  console.log(`[sync] fetching upstream icons: ${HDPB_BASE}/manifest.hdp.gz${DRY_RUN ? ' (dry run)' : ''}`)
+  const { files, icons, mappings } = await fetchUpstreamIcons()
 
-  await ensureDir(IMG_DIR)
-  await ensureDir(DATA_DIR)
+  // Upstream view restricted to our categories: category -> key -> icon_id.
+  const upstream = Object.fromEntries(CATEGORIES.map((c) => [c, {}]))
+  for (const m of mappings) {
+    if (upstream[m.kind] && icons.has(m.icon_id)) upstream[m.kind][m.key] = m.icon_id
+  }
+  const upstreamTotal = CATEGORIES.reduce((n, c) => n + Object.keys(upstream[c]).length, 0)
+  if (!upstreamTotal) throw new Error('Upstream returned no icons for our categories — format changed?')
 
   if (!existsSync(PLACEHOLDER_SRC)) {
     throw new Error(`Placeholder source missing at ${PLACEHOLDER_SRC}`)
@@ -176,45 +318,57 @@ async function main() {
   const rawLogoHash = await fileHash(PLACEHOLDER_SRC)
   if (rawLogoHash) staleHashes.add(rawLogoHash)
 
-  await sharp(PLACEHOLDER_SRC)
-    .resize(ICON_SIZE, ICON_SIZE, {
-      fit: 'contain',
-      background: { r: 0, g: 0, b: 0, alpha: 0 },
-    })
-    .png()
-    .toFile(PLACEHOLDER_DEST)
-
-  const placeholderHash = await fileHash(PLACEHOLDER_DEST)
-
-  await writeFile(
-    join(DATA_DIR, 'source_asset_map.json'),
-    JSON.stringify(upstream, null, 2) + '\n',
-  )
+  // Keep the existing placeholder file: re-encoding it (e.g. after a sharp
+  // upgrade) would rewrite every placeholder copy for no visible change.
+  let placeholderHash = prevPlaceholderHash
+  if (!prevPlaceholderHash || REFRESH) {
+    const placeholderPng = await sharp(PLACEHOLDER_SRC)
+      .resize(PLACEHOLDER_SIZE, PLACEHOLDER_SIZE, { fit: 'contain', background: TRANSPARENT })
+      .png()
+      .toBuffer()
+    placeholderHash = sha('sha1', placeholderPng)
+    if (!DRY_RUN && placeholderHash !== prevPlaceholderHash) {
+      await mkdir(IMG_DIR, { recursive: true })
+      await writeFile(PLACEHOLDER_DEST, placeholderPng)
+    }
+  }
+  if (!DRY_RUN) await mkdir(DATA_DIR, { recursive: true })
 
   // Previous local map = source of truth for paths. Keys keep their URL forever.
-  let previous = {}
-  try {
-    previous = JSON.parse(await readFile(join(DATA_DIR, 'asset_map.json'), 'utf8'))
-  } catch {
-    console.log('[sync] no previous asset_map.json, paths will follow img/<category>/<key>.png')
-  }
+  const previous = (await readJson(join(DATA_DIR, 'asset_map.json'))) ?? {}
+  // Previous upstream snapshot = baseline for detecting changed artwork.
+  const previousSource = (await readJson(join(DATA_DIR, 'source_asset_map.json'))) ?? {}
+  const previousHashes = previousSource.icon_hashes ?? {}
 
   const localMap = {}
   const queue = []
-  const aliases = []
+  let aliasCount = 0
   for (const category of CATEGORIES) {
     const prevEntries = previous[category] ?? {}
-    const upEntries = upstream[category] ?? {}
+    const upEntries = upstream[category]
     const keys = [...new Set([...Object.keys(prevEntries), ...Object.keys(upEntries)])].sort()
     localMap[category] = {}
 
-    // Several keys may share one local file (e.g. perfectX -> X.png). Download
+    // New keys share the file of a key that already serves the same icon.
+    const pathByIcon = new Map()
+    for (const key of keys) {
+      const iconId = upEntries[key]
+      if (iconId && prevEntries[key] && !pathByIcon.has(iconId)) pathByIcon.set(iconId, prevEntries[key])
+    }
+    const newKeys = keys.filter((k) => !prevEntries[k]).sort((a, b) => a.length - b.length || a.localeCompare(b))
+    for (const key of newKeys) {
+      const iconId = upEntries[key]
+      if (!pathByIcon.has(iconId)) pathByIcon.set(iconId, `img/${category}/${key}.png`)
+    }
+
+    // Several keys may share one local file (e.g. perfectX -> X.png). Render
     // that file once, from the key whose name matches the file basename.
     const byLocalPath = new Map()
     for (const key of keys) {
-      const localRelPath = prevEntries[key] ?? `img/${category}/${key}.png`
+      const iconId = upEntries[key]
+      const localRelPath = prevEntries[key] ?? pathByIcon.get(iconId)
       localMap[category][key] = localRelPath
-      const entry = { category, key, upstreamRelPath: upEntries[key], localRelPath }
+      const entry = { category, key, iconId, localRelPath, isNew: !prevEntries[key] }
       const group = byLocalPath.get(localRelPath)
       if (!group) byLocalPath.set(localRelPath, [entry])
       else group.push(entry)
@@ -222,67 +376,71 @@ async function main() {
     for (const [localRelPath, group] of byLocalPath) {
       const base = localRelPath.split('/').pop().replace(/\.png$/, '')
       const primary =
-        group.find((e) => e.key === base && e.upstreamRelPath) ??
-        group.find((e) => e.upstreamRelPath) ??
-        group[0]
-      queue.push(primary)
-      for (const e of group) if (e !== primary) aliases.push(e)
+        group.find((e) => e.key === base && e.iconId) ?? group.find((e) => e.iconId) ?? group[0]
+      queue.push({ ...primary, group })
+      aliasCount += group.length - 1
     }
   }
-  console.log(`[sync] queued ${queue.length} files (${aliases.length} alias keys) across ${CATEGORIES.length} categories`)
+  console.log(`[sync] ${upstreamTotal} upstream keys, ${queue.length} local files (${aliasCount} alias keys) across ${CATEGORIES.length} categories`)
 
-  const startedAt = Date.now()
-  const results = await runPool(queue, processEntry, { staleHashes, placeholderHash })
-  const elapsed = ((Date.now() - startedAt) / 1000).toFixed(1)
+  const ctx = { icons, staleHashes, placeholderHash, previousHashes, previousIconIds: previousSource }
+  const results = []
+  for (const item of queue) results.push({ ...(await processEntry(item, ctx)), group: item.group })
 
-  const tally = { downloaded: 0, unchanged: 0, alias: 0, 'dropped-upstream': 0, 'missing-placeholder': 0, 'missing-placeholder-refreshed': 0, 'missing-kept-local': 0, invalid: 0, error: 0 }
+  const tally = {}
   const missing = {}
   const errors = []
-  for (const a of aliases) {
-    results.push({ category: a.category, key: a.key, outcome: 'alias' })
-  }
   for (const r of results) {
     tally[r.outcome] = (tally[r.outcome] ?? 0) + 1
-    if (r.outcome === 'missing-placeholder' || r.outcome === 'missing-placeholder-refreshed' || r.outcome === 'missing-kept-local') {
-      ;(missing[r.category] ??= []).push(r.key)
-    }
-    if (r.outcome === 'invalid' || r.outcome === 'error') {
-      errors.push(r)
+    if (r.outcome.startsWith('missing-')) (missing[r.category] ??= []).push(...r.group.map((e) => e.key))
+    if (r.outcome === 'error') errors.push(r)
+    if (r.outcome === 'added' || r.outcome === 'placeholder-replaced' || r.outcome === 'updated') {
+      console.log(`[sync] ${r.outcome}: ${r.path}`)
     }
   }
   for (const arr of Object.values(missing)) arr.sort()
-
-  const builtAt = new Date().toISOString()
-  const rewritten = {
-    version: upstream.version,
-    built_at: builtAt,
-    source_built_at: upstream.built_at ?? null,
-    sanitize: upstream.sanitize ?? null,
+  for (const item of queue) {
+    for (const e of item.group) {
+      if (e.isNew) console.log(`[sync] new key: ${e.category}/${e.key} -> ${e.localRelPath}`)
+    }
   }
-  for (const category of CATEGORIES) {
-    rewritten[category] = localMap[category]
+
+  if (!DRY_RUN) {
+    const builtAt = new Date().toISOString()
+    const usedIconIds = new Set(CATEGORIES.flatMap((c) => Object.values(upstream[c])))
+    const source = {
+      version: 2,
+      source: UPSTREAM_BASE,
+      fetched_at: builtAt,
+      files: files.map((f) => ({ scope: f.scope, file: f.file, sha256: f.sha256 })),
+      ...upstream,
+      icon_hashes: Object.fromEntries([...usedIconIds].sort().map((id) => [id, iconHash(icons.get(id))])),
+    }
+    await writeFile(join(DATA_DIR, 'source_asset_map.json'), JSON.stringify(source, null, 2) + '\n')
+
+    const rewritten = {
+      version: previous.version ?? 1,
+      built_at: builtAt,
+      // Upstream no longer publishes a build timestamp; consumers expect a
+      // string here, so report when we snapshotted it.
+      source_built_at: builtAt,
+      sanitize: previous.sanitize ?? null,
+    }
+    for (const category of CATEGORIES) rewritten[category] = localMap[category]
+    rewritten.missing = missing
+    await writeFile(join(DATA_DIR, 'asset_map.json'), JSON.stringify(rewritten, null, 2) + '\n')
+    await writeFile(join(DATA_DIR, 'missing.json'), JSON.stringify({ built_at: builtAt, missing }, null, 2) + '\n')
   }
-  rewritten.missing = missing
 
-  await writeFile(
-    join(DATA_DIR, 'asset_map.json'),
-    JSON.stringify(rewritten, null, 2) + '\n',
-  )
-
-  await writeFile(
-    join(DATA_DIR, 'missing.json'),
-    JSON.stringify({ built_at: builtAt, missing }, null, 2) + '\n',
-  )
-
-  console.log(`[sync] done in ${elapsed}s`)
-  console.log(`[sync] ${JSON.stringify(tally)}`)
+  console.log(`[sync] ${DRY_RUN ? 'dry run ' : ''}done: ${JSON.stringify(tally)}`)
   if (errors.length) {
     console.warn(`[sync] ${errors.length} error(s):`)
-    for (const e of errors.slice(0, 10)) console.warn(`  - ${e.category}/${e.key}: ${e.outcome} ${e.error ?? ''}`)
+    for (const e of errors.slice(0, 10)) console.warn(`  - ${e.category}/${e.key}: ${e.error ?? ''}`)
+    process.exitCode = 1
   }
   const missingTotal = Object.values(missing).reduce((n, a) => n + a.length, 0)
   if (missingTotal) {
-    console.log(`[sync] ${missingTotal} asset(s) missing upstream — see public/division2/data/missing.json`)
+    console.log(`[sync] ${missingTotal} key(s) without upstream art — see public/division2/data/missing.json`)
   }
 }
 

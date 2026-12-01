@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "built_at": "2026-09-03T08:53:53.396Z",
-  "source_built_at": "2026-09-03T00:09:28.076105Z",
+  "built_at": "2026-12-01T17:46:36.527Z",
+  "source_built_at": "2026-12-01T17:46:36.527Z",
   "sanitize": {
     "enabled": true,
     "safe_chars": "a-z 0-9 . _ -"
@@ -378,6 +378,7 @@
     "perfectlymeasured": "img/weapon_talents/measured.png",
     "perfectlynaked": "img/weapon_talents/naked.png",
     "perfectlynearsighted": "img/weapon_talents/nearsighted.png",
+    "perfectlyonempty": "img/weapon_talents/onempty.png",
     "perfectlyoptimized": "img/weapon_talents/optimized.png",
     "perfectlyoverflowing": "img/weapon_talents/overflowing.png",
     "perfectlysteadyhanded": "img/weapon_talents/steadyhanded.png",
@@ -407,6 +408,7 @@
     "perfectstabilize": "img/weapon_talents/stabilize.png",
     "perfectstrained": "img/weapon_talents/perfectstrained.png",
     "perfectstreamline": "img/weapon_talents/streamline.png",
+    "perfecttechnophobia": "img/weapon_talents/technophobia.png",
     "perfectthunderstrike": "img/weapon_talents/thunderstrike.png",
     "perfectunhinged": "img/weapon_talents/unhinged.png",
     "perfectunwavering": "img/weapon_talents/unwavering.png",
@@ -427,6 +429,7 @@
     "restrained": "img/weapon_talents/restrained.png",
     "rifleman": "img/weapon_talents/rifleman.png",
     "rulethemall": "img/weapon_talents/rulethemall.png",
+    "runandgun": "img/weapon_talents/runandgun.png",
     "sadist": "img/weapon_talents/sadist.png",
     "salvage": "img/weapon_talents/salvage.png",
     "sandman": "img/weapon_talents/sandman.png",
@@ -441,6 +444,7 @@
     "streamline": "img/weapon_talents/streamline.png",
     "swift": "img/weapon_talents/swift.png",
     "symbiosis": "img/weapon_talents/symbiosis.png",
+    "technophobia": "img/weapon_talents/technophobia.png",
     "thetrap": "img/weapon_talents/thetrap.png",
     "thunderstrike": "img/weapon_talents/thunderstrike.png",
     "transfusion": "img/weapon_talents/transfusion.png",
