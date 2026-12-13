@@ -1,7 +1,7 @@
 {
   "version": 2,
   "source": "https://hidep-division2.pages.dev",
-  "fetched_at": "2026-12-01T17:46:36.527Z",
+  "fetched_at": "2026-12-13T13:15:57.883Z",
   "files": [
     {
       "scope": "common",
@@ -88,7 +88,10 @@
     "walkerharrisco": "brandset/walkerharrisco",
     "wyvernwear": "brandset/wyvernwear",
     "yaahlgear": "brandset/yaahlgear",
-    "zwiadowkaspzoo": "brandset/zwiadowkaspzoo"
+    "zwiadowkaspzoo": "brandset/zwiadowkaspzoo",
+    "apexprotocol": "gearset/apexprotocol",
+    "fieldgeneral": "gearset/fieldgeneral",
+    "systemcorruption": "gearset/systemcorruption"
   },
   "gear_slots": {
     "backpack": "slot/backpack",
@@ -376,12 +379,14 @@
     "brandset/zwiadowkaspzoo": "770b5a2b3e54a032cf0d9012444c0af8b7b78759",
     "gearset/aceseights": "ed5947063c29adee000ba4d60a3be3a8cb25ee66",
     "gearset/aegis": "1e29accf5a61cdc5311af56aeab96df8b86b06eb",
+    "gearset/apexprotocol": "ee83097ac97811ec7c9e3bedb3412b36365ee272",
     "gearset/breakingpoint": "ce2bafcd853e3c6133be7f3dce9860c00c1301e8",
     "gearset/cavalier": "382cf1a732ab2568bc946ee1f10cdb0ddfa51a28",
     "gearset/concentratedcompany": "cbb651b4c12d7b6bf5442cab678bc04f2cd47a00",
     "gearset/corestrength": "19e668fdb0648d5bbce091f03f7ee5d0a59e2ce1",
     "gearset/eclipseprotocol": "69f460b48c7947853341b568759c961c5dd3f364",
     "gearset/emberengine": "9e0f020b7e4faf24b929eeb0f9076f588b48142e",
+    "gearset/fieldgeneral": "5a2b5602625a5f47635de135139e530426090a03",
     "gearset/foundrybulwark": "34ece00c6e876d6e9f4e837107812790a916d603",
     "gearset/futureinitiative": "6ab59521a5ef3761cb6f92ab0eb2d9ed9c3ebfd0",
     "gearset/hardwired": "10370720be917cf6aa6779a3e319bbcdc6a77f7f",
@@ -396,6 +401,7 @@
     "gearset/refactor": "55552a28f262866547272bd4355ecce97e0b40f2",
     "gearset/rigger": "b64064c168bac196088d45c789e418a62852b8a4",
     "gearset/strikersbattlegear": "afa09074ebcf1b1bba4ebf914978c200d0a32d83",
+    "gearset/systemcorruption": "305a81b5184c1ed376e295bafea8333471d919a1",
     "gearset/tipofthespear": "44b0afa2b98d381bc5090d96492f49eebecb3fa7",
     "gearset/tippingscales": "6debfb986af0e01fc8a2c6ef71b791f06547d3e9",
     "gearset/truepatriot": "4269635c5caa7d7d7982a024b38659a0d5446a0e",

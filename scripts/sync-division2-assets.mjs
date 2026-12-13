@@ -306,6 +306,14 @@ async function main() {
   for (const m of mappings) {
     if (upstream[m.kind] && icons.has(m.icon_id)) upstream[m.kind][m.key] = m.icon_id
   }
+  // Upstream lists every gear set under "gearsets" but only mirrors some of
+  // them into "brands" (newer sets like Field General are absent there). We
+  // serve gear sets as brands, so fill the gaps from the set's main icon and
+  // skip its per-piece variants (<set>_4pc / _backpack / _chest).
+  for (const m of mappings) {
+    if (m.kind !== 'gearsets' || /_(4pc|backpack|chest)$/.test(m.key)) continue
+    if (icons.has(m.icon_id)) upstream.brands[m.key] ??= m.icon_id
+  }
   const upstreamTotal = CATEGORIES.reduce((n, c) => n + Object.keys(upstream[c]).length, 0)
   if (!upstreamTotal) throw new Error('Upstream returned no icons for our categories — format changed?')
 

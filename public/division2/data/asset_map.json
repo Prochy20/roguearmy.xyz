@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "built_at": "2026-12-01T17:46:36.527Z",
-  "source_built_at": "2026-12-01T17:46:36.527Z",
+  "built_at": "2026-12-13T13:15:57.883Z",
+  "source_built_at": "2026-12-13T13:15:57.883Z",
   "sanitize": {
     "enabled": true,
     "safe_chars": "a-z 0-9 . _ -"
@@ -12,6 +12,7 @@
     "aegis": "img/brands/aegis.png",
     "airaldiholdings": "img/brands/airaldiholdings.png",
     "alpssummitarmaments": "img/brands/alpssummitarmaments.png",
+    "apexprotocol": "img/brands/apexprotocol.png",
     "badgertuff": "img/brands/badgertuff.png",
     "belstonearmory": "img/brands/belstonearmory.png",
     "brazosdearcabuz": "img/brands/brazosdearcabuz.png",
@@ -28,6 +29,7 @@
     "emberengine": "img/brands/emberengine.png",
     "empressinternational": "img/brands/empressinternational.png",
     "fenrisgroupab": "img/brands/fenrisgroupab.png",
+    "fieldgeneral": "img/brands/fieldgeneral.png",
     "foundrybulwark": "img/brands/foundrybulwark.png",
     "futureinitiative": "img/brands/futureinitiative.png",
     "gilaguard": "img/brands/gilaguard.png",
@@ -61,6 +63,7 @@
     "skvrobasro": "img/brands/skvrobasro.png",
     "sokolovconcern": "img/brands/sokolovconcern.png",
     "strikersbattlegear": "img/brands/strikersbattlegear.png",
+    "systemcorruption": "img/brands/systemcorruption.png",
     "tipofthespear": "img/brands/tipofthespear.png",
     "tippingscales": "img/brands/tippingscales.png",
     "truepatriot": "img/brands/truepatriot.png",
